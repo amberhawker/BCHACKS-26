@@ -31,6 +31,10 @@ class Message {
   /// `users` collection.
   final String? senderPublicKey;
 
+  /// Optional base64 HMAC authenticating an unencrypted unicast using the
+  /// sender/recipient X25519 shared secret.
+  final String? auth;
+
   /// Optional identifier grouping multiple nearby-unicast copies created from
   /// a single unaddressed send action.
   final String? batchId;
@@ -48,6 +52,7 @@ class Message {
     DateTime? timestamp,
     this.senderName,
     this.senderPublicKey,
+    this.auth,
     this.batchId,
   }) : timestamp = timestamp ?? DateTime.now().toUtc();
 
@@ -159,6 +164,7 @@ class Message {
         timestamp: DateTime.parse(json['timestamp'] as String),
         senderName: json['senderName'] as String?,
         senderPublicKey: json['senderPublicKey'] as String?,
+        auth: json['auth'] as String?,
         batchId: json['batchId'] as String?,
         senderReactions: _reactionList(json['senderReactions']),
         recipientReactions: _reactionList(json['recipientReactions']),
@@ -175,6 +181,7 @@ class Message {
         'timestamp': timestamp.toUtc().toIso8601String(),
         if (senderName != null) 'senderName': senderName,
         if (senderPublicKey != null) 'senderPublicKey': senderPublicKey,
+        if (auth != null) 'auth': auth,
         if (batchId != null) 'batchId': batchId,
         if (senderReactions.isNotEmpty) 'senderReactions': senderReactions,
         if (recipientReactions.isNotEmpty)
@@ -192,6 +199,7 @@ class Message {
     DateTime? timestamp,
     String? senderName,
     String? senderPublicKey,
+    String? auth,
     String? batchId,
     List<String>? senderReactions,
     List<String>? recipientReactions,
@@ -207,6 +215,7 @@ class Message {
         timestamp: timestamp ?? this.timestamp,
         senderName: senderName ?? this.senderName,
         senderPublicKey: senderPublicKey ?? this.senderPublicKey,
+        auth: auth ?? this.auth,
         batchId: batchId ?? this.batchId,
         senderReactions: senderReactions ?? this.senderReactions,
         recipientReactions: recipientReactions ?? this.recipientReactions,

@@ -174,5 +174,19 @@ void main() {
       expect(message.reactionsBy('user-carol'), isEmpty);
       expect(message.allReactions, ['heart', 'wow', 'star']);
     });
+
+    test('auth round-trips through JSON and copyWith', () {
+      final message = Message.fromJson({
+        'senderId': 'user-alice',
+        'recipientId': 'user-bob',
+        'drawing': const {},
+        'timestamp': '2026-11-28T21:15:00.000Z',
+        'auth': 'dGFn',
+      });
+
+      expect(message.auth, 'dGFn');
+      expect(message.toJson()['auth'], 'dGFn');
+      expect(message.copyWith(auth: 'bmV3').auth, 'bmV3');
+    });
   });
 }

@@ -165,5 +165,164 @@ void main() {
         expect(store.getContact(bob.id)?.displayName, 'Bob Returns');
       },
     );
+
+    test('the first message pins its claimed sender key', () async {
+      final alice = await LocalUser.generate(name: 'Alice');
+      final bob = await LocalUser.generate(name: 'Bob');
+      final store = AddressBookStore();
+      await store.load();
+
+      await store.enrollFromMessages(
+        [
+          Message(
+            id: 'pin-first',
+            senderId: bob.id,
+            recipientId: alice.id,
+            senderName: 'Bob',
+            senderPublicKey: bob.user.publicKey,
+            drawing: const {'strokes': []},
+            timestamp: DateTime.utc(2026, 11, 28, 22),
+          ),
+        ],
+        localUserId: alice.id,
+      );
+
+      expect(store.getContact(bob.id)?.publicKey, bob.user.publicKey);
+    });
+
+    test(
+      'a later message with a different key changes neither key nor metadata',
+      () async {
+        final alice = await LocalUser.generate(name: 'Alice');
+        final bob = await LocalUser.generate(name: 'Bob');
+        final carol = await LocalUser.generate(name: 'Carol');
+        final store = AddressBookStore();
+        await store.load();
+        final firstTime = DateTime.utc(2026, 11, 28, 22);
+
+        await store.enrollFromMessages(
+          [
+            Message(
+              id: 'pin-original',
+              senderId: bob.id,
+              recipientId: alice.id,
+              senderName: 'Bob',
+              senderPublicKey: bob.user.publicKey,
+              drawing: const {'strokes': []},
+              timestamp: firstTime,
+            ),
+          ],
+          localUserId: alice.id,
+        );
+
+        await store.enrollFromMessages(
+          [
+            Message(
+              id: 'pin-attack',
+              senderId: bob.id,
+              recipientId: alice.id,
+              senderName: 'Evil Bob',
+              senderPublicKey: carol.user.publicKey,
+              drawing: const {'strokes': ['attack']},
+              timestamp: DateTime.utc(2026, 11, 28, 23),
+            ),
+          ],
+          localUserId: alice.id,
+        );
+
+        final contact = store.getContact(bob.id)!;
+        expect(contact.publicKey, bob.user.publicKey);
+        expect(contact.name, 'Bob');
+        expect(contact.lastReceivedAt, firstTime);
+      },
+    );
+
+    test(
+      'a synced user with a different key can update name but never key',
+      () async {
+        final alice = await LocalUser.generate(name: 'Alice');
+        final bob = await LocalUser.generate(name: 'Bob');
+        final carol = await LocalUser.generate(name: 'Carol');
+        final store = AddressBookStore();
+        await store.load();
+
+        await store.enrollFromMessages(
+          [
+            Message(
+              id: 'pin-original',
+              senderId: bob.id,
+              recipientId: alice.id,
+              senderName: 'Bob',
+              senderPublicKey: bob.user.publicKey,
+              drawing: const {'strokes': []},
+              timestamp: DateTime.utc(2026, 11, 28, 22),
+            ),
+          ],
+          localUserId: alice.id,
+        );
+
+        await store.enrollFromMessages(
+          const [],
+          localUserId: alice.id,
+          knownUsersById: {
+            bob.id: bob.user.copyWith(
+              name: 'Robert',
+              publicKey: carol.user.publicKey,
+            ),
+          },
+        );
+
+        final contact = store.getContact(bob.id)!;
+        expect(contact.name, 'Robert');
+        expect(contact.publicKey, bob.user.publicKey);
+      },
+    );
+
+    test('after removal, a new message with a new key re-enrolls that key',
+        () async {
+      final alice = await LocalUser.generate(name: 'Alice');
+      final bob = await LocalUser.generate(name: 'Bob');
+      final carol = await LocalUser.generate(name: 'Carol');
+      final store = AddressBookStore();
+      await store.load();
+
+      await store.enrollFromMessages(
+        [
+          Message(
+            id: 'pin-original',
+            senderId: bob.id,
+            recipientId: alice.id,
+            senderName: 'Bob',
+            senderPublicKey: bob.user.publicKey,
+            drawing: const {'strokes': []},
+            timestamp: DateTime.utc(2026, 11, 28, 22),
+          ),
+        ],
+        localUserId: alice.id,
+      );
+      await store.removeContact(
+        bob.id,
+        now: DateTime.utc(2026, 11, 28, 22, 5),
+      );
+
+      await store.enrollFromMessages(
+        [
+          Message(
+            id: 'pin-reset',
+            senderId: bob.id,
+            recipientId: alice.id,
+            senderName: 'Bob New Key',
+            senderPublicKey: carol.user.publicKey,
+            drawing: const {'strokes': []},
+            timestamp: DateTime.utc(2026, 11, 28, 22, 10),
+          ),
+        ],
+        localUserId: alice.id,
+      );
+
+      final contact = store.getContact(bob.id)!;
+      expect(contact.publicKey, carol.user.publicKey);
+      expect(contact.name, 'Bob New Key');
+    });
   });
 }
