@@ -9,6 +9,7 @@ import 'package:flutter_quickstart/drawing_model.dart';
 import 'package:flutter_quickstart/mesh_config.dart';
 import 'package:flutter_quickstart/mesh_peer_resolver.dart';
 import 'package:flutter_quickstart/message.dart';
+import 'package:flutter_quickstart/scrapbook_store.dart';
 import 'package:flutter_quickstart/sound_effects.dart';
 import 'package:flutter_quickstart/ui/pictochat/decrypted_drawing_view.dart';
 import 'package:flutter_quickstart/ui/pictochat/settings_screen.dart';
@@ -612,6 +613,126 @@ void main() {
     });
 
     testWidgets(
+      'scrapbook keeps a replaced sketch snapshot and can remove it from the gallery',
+      (WidgetTester tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(393, 852);
+        addTearDown(tester.view.reset);
+
+        final alice = await LocalUser.generate(name: 'Alice');
+        final bob = await LocalUser.generate(name: 'Bob');
+        final session = FakeMessengerSession(alice);
+        addTearDown(session.disposeSession);
+        final fixedDate = DateTime(2026, 1, 15, 12);
+
+        await session.simulateIncomingMessage(
+          Message(
+            id: 'scrapbook-old-1',
+            senderId: bob.id,
+            recipientId: alice.id,
+            senderName: 'Bob',
+            senderPublicKey: bob.user.publicKey,
+            drawing: sampleSketch(0.1, 0.2, 0.8, 0.8).toJson(),
+            timestamp: fixedDate,
+          ),
+        );
+
+        await tester.pumpWidget(PixelApp(injectedSession: session));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('home_inbox')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('inbox_scrapbook')));
+        await tester.pumpAndSettle();
+        expect(find.text('No saved sketches yet'), findsOneWidget);
+        expect(
+          find.text('Open a sketch in the Inbox and tap Save to Scrapbook.'),
+          findsOneWidget,
+        );
+        await tester.tap(find.byKey(const Key('scrapbook_close')));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(Key('inbox_thread_${bob.id}')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('win_max_scrapbook-old-1')));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Save to Scrapbook'), findsOneWidget);
+        await tester.tap(find.byKey(const Key('scrapbook_toggle')));
+        await tester.pumpAndSettle();
+        expect(find.text('Remove from Scrapbook'), findsOneWidget);
+
+        await tester.tap(find.byKey(const Key('viewer_close')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('inbox_back')));
+        await tester.pumpAndSettle();
+
+        final replacement = FakeMessengerSession(alice);
+        addTearDown(replacement.disposeSession);
+        await replacement.simulateIncomingMessage(
+          Message(
+            id: 'scrapbook-newer-1',
+            senderId: bob.id,
+            recipientId: alice.id,
+            senderName: 'Bob',
+            senderPublicKey: bob.user.publicKey,
+            drawing: sampleSketch(0.2, 0.2, 0.7, 0.7, inkIndex: 4).toJson(),
+            timestamp: fixedDate.add(const Duration(hours: 2)),
+          ),
+        );
+        await tester.pumpWidget(
+          PixelApp(key: UniqueKey(), injectedSession: replacement),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('home_inbox')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(Key('inbox_thread_${bob.id}')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('inbox_window_scrapbook-newer-1')),
+            findsOneWidget);
+        expect(find.byKey(const Key('inbox_window_scrapbook-old-1')),
+            findsNothing);
+
+        await tester.tap(find.byKey(const Key('inbox_scrapbook')));
+        await tester.pumpAndSettle();
+        expect(find.text('Worth keeping'), findsOneWidget);
+        expect(find.text('1 saved sketch'), findsOneWidget);
+        final card = find.byKey(const Key('scrapbook_card_scrapbook-old-1'));
+        expect(card, findsOneWidget);
+        expect(
+          find.descendant(of: card, matching: find.text('Bob')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(of: card, matching: find.text('January 15, 2026')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+              of: card, matching: find.byType(DecryptedDrawingView)),
+          findsOneWidget,
+        );
+
+        await tester.tap(card);
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('viewer_zoom')), findsOneWidget);
+        expect(find.text('Remove from Scrapbook'), findsOneWidget);
+        expect(find.text('REPLY'), findsNothing);
+
+        await tester.tap(find.byKey(const Key('scrapbook_toggle')));
+        await tester.pumpAndSettle();
+        expect(find.text('Save to Scrapbook'), findsOneWidget);
+        await tester.tap(find.byKey(const Key('viewer_close')));
+        await tester.pumpAndSettle();
+        expect(find.text('No saved sketches yet'), findsOneWidget);
+
+        await tester.pump(const Duration(seconds: 3));
+        await tester.pumpAndSettle();
+      },
+    );
+
+    testWidgets(
       'landscape layout renders Home, Draw, Inbox, and Settings without overflow',
       (WidgetTester tester) async {
         tester.view.devicePixelRatio = 1;
@@ -623,15 +744,19 @@ void main() {
         final session = FakeMessengerSession(alice);
         addTearDown(session.disposeSession);
 
-        await session.simulateIncomingMessage(
-          Message(
-            id: 'land-1',
-            senderId: bob.id,
-            recipientId: alice.id,
-            senderName: 'Bob',
-            senderPublicKey: bob.user.publicKey,
-            drawing: sampleSketch(0.1, 0.2, 0.8, 0.8).toJson(),
-          ),
+        final landscapeMessage = Message(
+          id: 'land-1',
+          senderId: bob.id,
+          recipientId: alice.id,
+          senderName: 'Bob',
+          senderPublicKey: bob.user.publicKey,
+          drawing: sampleSketch(0.1, 0.2, 0.8, 0.8).toJson(),
+        );
+        await session.simulateIncomingMessage(landscapeMessage);
+        await const ScrapbookStore().setSaved(
+          alice.id,
+          ScrapbookEntry(message: landscapeMessage, senderName: 'Bob'),
+          saved: true,
         );
 
         await tester.pumpWidget(PixelApp(injectedSession: session));
@@ -648,6 +773,14 @@ void main() {
         await tester.tap(find.byKey(const Key('nav_inbox')));
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
+
+        await tester.tap(find.byKey(const Key('inbox_scrapbook')));
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('scrapbook_card_land-1')), findsOneWidget);
+        expect(find.text('Worth keeping'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+        await tester.tap(find.byKey(const Key('scrapbook_close')));
+        await tester.pumpAndSettle();
 
         await tester.tap(find.byKey(const Key('nav_settings')));
         await tester.pumpAndSettle();

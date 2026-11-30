@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/material.dart'
+    show Icons, MaterialTapTargetSize, OutlinedButton, RoundedRectangleBorder;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
@@ -17,6 +19,7 @@ import '../pixel_theme.dart';
 import '../retro_bevel.dart';
 import 'message_viewer.dart';
 import 'reaction_picker.dart';
+import 'scrapbook_screen.dart';
 
 /// Inbox screen: one retro window per person, and inside a thread one window
 /// per sketch. Chrome matches Figma `inbox` (`16:1355`).
@@ -150,6 +153,20 @@ class _PictoInboxScreenState extends State<PictoInboxScreen> {
                   Navigator.of(ctx).pop();
                   widget.onReplyToDraw();
                 },
+        ),
+      ),
+    );
+  }
+
+  void _openScrapbook() {
+    Navigator.of(context).push(
+      PixelSlideRoute<void>(
+        from: PixelEdge.bottom,
+        steps: widget.steps,
+        duration: PixelMotion.durationOf(context, widget.duration),
+        builder: (_) => ScrapbookScreen(
+          steps: widget.steps,
+          duration: widget.duration,
         ),
       ),
     );
@@ -460,29 +477,53 @@ class _PictoInboxScreenState extends State<PictoInboxScreen> {
     );
   }
 
-  Widget _backBar(MessengerController ctrl) {
+  Widget _inboxActions(MessengerController ctrl, {required bool inThread}) {
     return Padding(
       padding: const EdgeInsets.fromLTRB(13, 8, 13, 0),
       child: Align(
         alignment: Alignment.centerLeft,
-        child: SizedBox(
-          width: 140,
-          height: 44,
-          child: RetroButton(
-            key: const Key('inbox_back'),
-            outlineWidth: 2.2,
-            lightWidth: 1.8,
-            darkWidth: 1.8,
-            onPressed: () => ctrl.setActiveChat(null),
-            child: const Text(
-              'BACK',
-              style: TextStyle(
-                fontFamily: 'Minecraft',
-                fontSize: 16,
-                color: PictoPalette.outline,
+        child: Wrap(
+          spacing: 8,
+          runSpacing: 4,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            if (inThread)
+              SizedBox(
+                width: 140,
+                height: 48,
+                child: RetroButton(
+                  key: const Key('inbox_back'),
+                  outlineWidth: 2.2,
+                  lightWidth: 1.8,
+                  darkWidth: 1.8,
+                  onPressed: () => ctrl.setActiveChat(null),
+                  child: const Text(
+                    'BACK',
+                    style: TextStyle(
+                      fontFamily: 'Minecraft',
+                      fontSize: 16,
+                      color: PictoPalette.outline,
+                    ),
+                  ),
+                ),
+              ),
+            OutlinedButton.icon(
+              key: const Key('inbox_scrapbook'),
+              onPressed: _openScrapbook,
+              icon: const Icon(Icons.bookmark_border, size: 19),
+              label: const Text('Scrapbook', style: PictoText.smallButton),
+              style: OutlinedButton.styleFrom(
+                minimumSize: const Size(48, 48),
+                foregroundColor: PictoPalette.outline,
+                backgroundColor: PictoPalette.white,
+                side: const BorderSide(color: PictoPalette.outline, width: 2),
+                shape: const RoundedRectangleBorder(
+                    borderRadius: BorderRadius.zero),
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                tapTargetSize: MaterialTapTargetSize.padded,
               ),
             ),
-          ),
+          ],
         ),
       ),
     );
@@ -499,13 +540,7 @@ class _PictoInboxScreenState extends State<PictoInboxScreen> {
 
     final Widget content;
     if (openThread != null) {
-      content = Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          _backBar(ctrl),
-          Expanded(child: _chatChain(ctrl, openThread, landscape)),
-        ],
-      );
+      content = _chatChain(ctrl, openThread, landscape);
     } else if (threads.isEmpty) {
       content = Align(
         alignment: Alignment.topCenter,
@@ -542,13 +577,21 @@ class _PictoInboxScreenState extends State<PictoInboxScreen> {
       );
     }
 
+    final pane = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _inboxActions(ctrl, inThread: openThread != null),
+        Expanded(child: content),
+      ],
+    );
+
     if (landscape) {
       return Padding(
         padding: const EdgeInsets.only(right: 12, top: 8, bottom: 8),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Expanded(child: content),
+            Expanded(child: pane),
             const SizedBox(width: 8),
             widget.bottomMenu,
           ],
@@ -559,7 +602,7 @@ class _PictoInboxScreenState extends State<PictoInboxScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Expanded(child: content),
+        Expanded(child: pane),
         Padding(
           padding: const EdgeInsets.fromLTRB(36, 4, 36, 10),
           child: widget.bottomMenu,
