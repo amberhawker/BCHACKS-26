@@ -175,8 +175,8 @@ class MessagesRepository {
     return sent;
   }
 
-  /// Soft-deletes all outgoing copies belonging to [batchId] when the user
-  /// replaces or clears their main unicast.
+  /// Soft-deletes all outgoing copies belonging to [batchId], for explicit
+  /// user-initiated batch deletion and the identity-reset privacy wipe.
   Future<void> deleteUnicastBatch(String batchId) async {
     if (batchId.isEmpty) return;
     await _ditto.store.execute(

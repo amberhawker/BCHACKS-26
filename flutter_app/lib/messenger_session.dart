@@ -316,9 +316,9 @@ class DittoMessengerSession extends ChangeNotifier implements MessengerSession {
           );
           if (_disposed ||
               _activeUnicastStore.activeUnicast?.batchId != batchId) {
-            if (msg.id != null) {
-              await _repository.deleteMessage(msg.id!, batchId: batchId);
-            }
+            // The broadcast was replaced or cleared mid-fan-out: stop sending
+            // to remaining peers, but leave copies already delivered in place
+            // since broadcasts are persistent once sent.
             break;
           }
           sent.add(msg);
@@ -344,8 +344,10 @@ class DittoMessengerSession extends ChangeNotifier implements MessengerSession {
     return sent;
   }
 
-  /// Soft-deletes any previous outgoing unicast documents in Ditto so only one
-  /// main unicast from this user stays live in the mesh at a time.
+  /// Soft-deletes every outgoing unicast document in Ditto. Only used when
+  /// resetting the local identity, as a best-effort privacy wipe of broadcasts
+  /// this device sent; replacing or clearing the active broadcast leaves
+  /// delivered copies intact so threads keep their history.
   Future<void> _retirePreviousUnicasts({String? previousBatchId}) async {
     final retiredBatches = <String>{};
     if (previousBatchId != null && previousBatchId.isNotEmpty) {
@@ -386,36 +388,36 @@ class DittoMessengerSession extends ChangeNotifier implements MessengerSession {
     return List.unmodifiable(result);
   }
 
-  /// Builds the Inbox message list enforcing the single-main-unicast contract:
-  /// - Outgoing unencrypted unicasts keep the newest wire copy per recipient
-  ///   so each peer's thread shows what was sent to them, and [activeUnicast]
-  ///   is appended as the representative Sent card (even when 0 peers have
-  ///   come in range yet).
-  /// - Incoming unencrypted unicasts keep only the newest introduction per
-  ///   remote sender, while all encrypted direct messages are preserved.
+  /// Builds the Inbox message list. Broadcasts are persistent: once a unicast
+  /// copy is delivered it stays in the thread even after the sender replaces
+  /// or clears their active broadcast, matching how encrypted direct messages
+  /// behave. The only collapsing is deduplication of accidental re-deliveries
+  /// of one batch to the same peer (byte-identical content), and [activeUnicast]
+  /// is appended as the representative Sent card (even when 0 peers have
+  /// come in range yet).
   static List<Message> buildDisplayMessages(
     List<Message> sortedMessages, {
     required User localUser,
     required ActiveUnicast? activeUnicast,
   }) {
     final localUserId = localUser.id;
-    final seenIncomingUnicastSenders = <String>{};
-    final seenOutgoingUnicastRecipients = <String>{};
+    final seenBatchDeliveries = <String>{};
     final result = <Message>[];
 
     for (final message in sortedMessages) {
       if (message.deleted) continue;
-      if (message.senderId == localUserId) {
-        if (!message.encrypted) {
-          final recipient = message.recipientId?.trim();
-          if (recipient == null || recipient.isEmpty) continue;
-          if (!seenOutgoingUnicastRecipients.add(recipient)) continue;
-        }
-        result.add(message);
-        continue;
-      }
       if (!message.encrypted) {
-        if (!seenIncomingUnicastSenders.add(message.senderId)) continue;
+        final batch = message.batchId;
+        if (batch != null && batch.isNotEmpty) {
+          final peerId = message.senderId == localUserId
+              ? message.recipientId
+              : message.senderId;
+          if (peerId != null &&
+              peerId.isNotEmpty &&
+              !seenBatchDeliveries.add('$batch|$peerId')) {
+            continue;
+          }
+        }
       }
       result.add(message);
     }
@@ -616,9 +618,7 @@ class DittoMessengerSession extends ChangeNotifier implements MessengerSession {
       return SendSketchResult([encryptedMessage], directRecipient: recipient);
     }
 
-    final previous = _activeUnicastStore.activeUnicast;
-    final hadPrevious = previous != null;
-    await _retirePreviousUnicasts(previousBatchId: previous?.batchId);
+    final hadPrevious = _activeUnicastStore.activeUnicast != null;
 
     final active = await _activeUnicastStore.setUnicast(
       drawing: payload.toJson(),
@@ -637,9 +637,7 @@ class DittoMessengerSession extends ChangeNotifier implements MessengerSession {
 
   @override
   Future<void> clearActiveUnicast() async {
-    final previous = _activeUnicastStore.activeUnicast;
     await _activeUnicastStore.clear();
-    await _retirePreviousUnicasts(previousBatchId: previous?.batchId);
     _rebuildMessages();
     _safeNotify();
   }

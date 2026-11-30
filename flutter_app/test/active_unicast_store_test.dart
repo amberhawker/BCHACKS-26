@@ -151,7 +151,7 @@ void main() {
 
   group('DittoMessengerSession.buildDisplayMessages', () {
     test(
-        'keeps newest outgoing wire copy per recipient, appends representative, and keeps latest intro per sender',
+        'keeps full broadcast history in both directions and appends representative',
         () {
       final alice = User(
         id: 'alice',
@@ -161,24 +161,18 @@ void main() {
       final t1 = DateTime.utc(2026, 11, 28, 20, 0);
       final t2 = DateTime.utc(2026, 11, 28, 20, 5);
       final t3 = DateTime.utc(2026, 11, 28, 20, 10);
+      final t4 = DateTime.utc(2026, 11, 28, 20, 15);
+      final t5 = DateTime.utc(2026, 11, 28, 20, 20);
+      final t6 = DateTime.utc(2026, 11, 28, 20, 25);
 
       final active = ActiveUnicast(
         batchId: 'alice-intro-2',
         drawing: sampleDrawingB.toJson(),
-        updatedAt: t3,
+        updatedAt: t6,
       );
 
+      // Newest-first, as the store observer supplies them.
       final observed = <Message>[
-        // Direct encrypted outgoing message -> preserved.
-        Message(
-          id: 'enc-out-1',
-          senderId: 'alice',
-          recipientId: 'bob',
-          encrypted: true,
-          drawing: const {'ciphertext': 'abc'},
-          timestamp: t2,
-        ),
-        // Raw outgoing unencrypted wire copies -> kept, newest one per recipient.
         Message(
           id: 'wire-copy-new',
           senderId: 'alice',
@@ -186,7 +180,31 @@ void main() {
           encrypted: false,
           batchId: 'alice-intro-2',
           drawing: sampleDrawingB.toJson(),
+          timestamp: t5,
+        ),
+        Message(
+          id: 'bob-intro-new',
+          senderId: 'bob',
+          recipientId: 'alice',
+          encrypted: false,
+          drawing: sampleDrawingB.toJson(),
+          timestamp: t4,
+        ),
+        Message(
+          id: 'enc-out-1',
+          senderId: 'alice',
+          recipientId: 'bob',
+          encrypted: true,
+          drawing: const {'ciphertext': 'abc'},
           timestamp: t3,
+        ),
+        Message(
+          id: 'bob-intro-old',
+          senderId: 'bob',
+          recipientId: 'alice',
+          encrypted: false,
+          drawing: sampleDrawingA.toJson(),
+          timestamp: t2,
         ),
         Message(
           id: 'wire-copy-old',
@@ -194,23 +212,6 @@ void main() {
           recipientId: 'charlie',
           encrypted: false,
           batchId: 'alice-intro-1',
-          drawing: sampleDrawingA.toJson(),
-          timestamp: t1,
-        ),
-        // Two incoming unencrypted intros from Bob (sorted newest first) -> only newest kept.
-        Message(
-          id: 'bob-intro-new',
-          senderId: 'bob',
-          recipientId: 'alice',
-          encrypted: false,
-          drawing: sampleDrawingB.toJson(),
-          timestamp: t2,
-        ),
-        Message(
-          id: 'bob-intro-old',
-          senderId: 'bob',
-          recipientId: 'alice',
-          encrypted: false,
           drawing: sampleDrawingA.toJson(),
           timestamp: t1,
         ),
@@ -222,21 +223,23 @@ void main() {
         activeUnicast: active,
       );
 
+      // Every broadcast survives replacement: both of Bob's intros and both
+      // outgoing wire copies are still there, newest first, with the active
+      // representative slotted in by its timestamp.
       expect(
         display.map((m) => m.id).toList(),
         equals([
-          // Representative and wire-copy-new share t3; Dart's sort is not
-          // stable, so the deterministic outcome puts the wire copy first.
-          'wire-copy-new',
           'alice-intro-2',
-          'enc-out-1',
+          'wire-copy-new',
           'bob-intro-new',
+          'enc-out-1',
+          'bob-intro-old',
           'wire-copy-old',
         ]),
       );
     });
 
-    test('keeps only the newest outgoing copy per recipient', () {
+    test('drops soft-deleted messages but never older broadcasts', () {
       final alice = User(
         id: 'alice',
         name: 'Alice',
@@ -247,20 +250,19 @@ void main() {
 
       final observed = <Message>[
         Message(
-          id: 'copy-new',
-          senderId: 'alice',
-          recipientId: 'bob',
+          id: 'bob-intro-new',
+          senderId: 'bob',
+          recipientId: 'alice',
           encrypted: false,
-          batchId: 'batch-1',
           drawing: sampleDrawingB.toJson(),
           timestamp: t2,
         ),
         Message(
-          id: 'copy-old',
-          senderId: 'alice',
-          recipientId: 'bob',
+          id: 'bob-intro-deleted',
+          senderId: 'bob',
+          recipientId: 'alice',
           encrypted: false,
-          batchId: 'batch-1',
+          deleted: true,
           drawing: sampleDrawingA.toJson(),
           timestamp: t1,
         ),
@@ -272,7 +274,63 @@ void main() {
         activeUnicast: null,
       );
 
-      expect(display.map((m) => m.id).toList(), equals(['copy-new']));
+      expect(display.map((m) => m.id).toList(), equals(['bob-intro-new']));
+    });
+
+    test(
+        'collapses duplicate deliveries of one batch to the same peer, keeping other peers copies',
+        () {
+      final alice = User(
+        id: 'alice',
+        name: 'Alice',
+        publicKey: 'alice-pub',
+      );
+      final t1 = DateTime.utc(2026, 11, 28, 20, 0);
+      final t2 = DateTime.utc(2026, 11, 28, 20, 5);
+      final t3 = DateTime.utc(2026, 11, 28, 20, 10);
+
+      final observed = <Message>[
+        // Accidental re-delivery of batch-1 to bob: identical content, only
+        // the newest copy renders.
+        Message(
+          id: 'copy-new',
+          senderId: 'alice',
+          recipientId: 'bob',
+          encrypted: false,
+          batchId: 'batch-1',
+          drawing: sampleDrawingB.toJson(),
+          timestamp: t3,
+        ),
+        Message(
+          id: 'copy-same-batch-other-peer',
+          senderId: 'alice',
+          recipientId: 'charlie',
+          encrypted: false,
+          batchId: 'batch-1',
+          drawing: sampleDrawingB.toJson(),
+          timestamp: t2,
+        ),
+        Message(
+          id: 'copy-old',
+          senderId: 'alice',
+          recipientId: 'bob',
+          encrypted: false,
+          batchId: 'batch-1',
+          drawing: sampleDrawingB.toJson(),
+          timestamp: t1,
+        ),
+      ];
+
+      final display = DittoMessengerSession.buildDisplayMessages(
+        observed,
+        localUser: alice,
+        activeUnicast: null,
+      );
+
+      expect(
+        display.map((m) => m.id).toList(),
+        equals(['copy-new', 'copy-same-batch-other-peer']),
+      );
     });
   });
 }
