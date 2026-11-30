@@ -469,7 +469,8 @@ void main() {
         await tester.tap(find.byKey(const Key('tool_pen')));
         await tester.pumpAndSettle();
         final slider = find.byKey(const Key('pen_size_slider'));
-        await tester.tapAt(tester.getRect(slider).centerRight - const Offset(1, 0));
+        await tester
+            .tapAt(tester.getRect(slider).centerRight - const Offset(1, 0));
         await tester.pumpAndSettle();
         expect(canvasCtrl.selectedDiameter, kMaxBrushDiameter);
         await tester.drag(slider, const Offset(-1000, 0));
@@ -600,7 +601,8 @@ void main() {
       final nav = find.byKey(const Key('nav_home'));
       await tester.pumpWidget(PixelApp(injectedSession: session));
       await tester.pumpAndSettle();
-      expect(tester.getRect(preview).bottom, lessThan(tester.getRect(draw).top));
+      expect(
+          tester.getRect(preview).bottom, lessThan(tester.getRect(draw).top));
       expect(tester.getRect(draw).bottom, lessThan(tester.getRect(nav).top));
 
       tester.view.physicalSize = const Size(1440, 900);
@@ -1075,7 +1077,8 @@ void main() {
           ),
         );
         expect(view.message.id, 'in-bob-1');
-        expect(jsonEncode(view.message.drawing), jsonEncode(bobDrawing.toJson()));
+        expect(
+            jsonEncode(view.message.drawing), jsonEncode(bobDrawing.toJson()));
         expect(
           jsonEncode(view.message.drawing),
           isNot(jsonEncode(aliceDrawing.toJson())),
@@ -1117,7 +1120,8 @@ void main() {
         final threadTile = find.byKey(Key('inbox_thread_${bob.id}'));
         expect(threadTile, findsOneWidget);
         expect(
-          find.descendant(of: threadTile, matching: find.text('No sketches yet')),
+          find.descendant(
+              of: threadTile, matching: find.text('No sketches yet')),
           findsOneWidget,
         );
         expect(

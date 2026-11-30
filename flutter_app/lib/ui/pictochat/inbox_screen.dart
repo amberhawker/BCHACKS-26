@@ -393,9 +393,7 @@ class _PictoInboxScreenState extends State<PictoInboxScreen> {
         final bubbleW = (constraints.maxWidth - padding.horizontal) * 0.72;
         final bodyHeight = landscape
             ? 120.0
-            : math.max(0.0, bubbleW - wellInset) *
-                kBitmapHeight /
-                kBitmapWidth;
+            : math.max(0.0, bubbleW - wellInset) * kBitmapHeight / kBitmapWidth;
         return ListView.builder(
           key: const Key('inbox_windows_list'),
           reverse: true,
