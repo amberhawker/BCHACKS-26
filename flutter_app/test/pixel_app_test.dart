@@ -10,6 +10,7 @@ import 'package:flutter_quickstart/mesh_config.dart';
 import 'package:flutter_quickstart/mesh_peer_resolver.dart';
 import 'package:flutter_quickstart/message.dart';
 import 'package:flutter_quickstart/sound_effects.dart';
+import 'package:flutter_quickstart/ui/pictochat/decrypted_drawing_view.dart';
 import 'package:flutter_quickstart/ui/pictochat/settings_screen.dart';
 import 'package:flutter_quickstart/ui/pixel_app.dart';
 import 'package:flutter_quickstart/ui/retro_bevel.dart';
@@ -784,6 +785,215 @@ void main() {
         const screenW = 420.0;
         expect(tester.getSize(outWin).width, lessThan(screenW * 0.8));
         expect(tester.getSize(inWin).width, lessThan(screenW * 0.8));
+
+        await tester.pump(const Duration(seconds: 3));
+        await tester.pumpAndSettle();
+      },
+    );
+
+    testWidgets(
+      'inbox orders threads by incoming activity, outgoing-only threads last',
+      (WidgetTester tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(420, 1400);
+        addTearDown(tester.view.reset);
+
+        final alice = await LocalUser.generate(name: 'Alice');
+        final bob = await LocalUser.generate(name: 'Bob');
+        final carol = await LocalUser.generate(name: 'Carol');
+        final dave = await LocalUser.generate(name: 'Dave');
+        final session = FakeMessengerSession(alice);
+        addTearDown(session.disposeSession);
+
+        final now = DateTime.now();
+
+        // Dave: incoming only, at T-2h.
+        await session.simulateIncomingMessage(
+          Message(
+            id: 'in-dave-1',
+            senderId: dave.id,
+            recipientId: alice.id,
+            encrypted: false,
+            senderName: 'Dave',
+            senderPublicKey: dave.user.publicKey,
+            drawing: sampleSketch(0.1, 0.2, 0.8, 0.8).toJson(),
+            timestamp: now.subtract(const Duration(hours: 2)),
+          ),
+        );
+        // Bob: incoming at T-1h, plus a newer outgoing at T.
+        await session.simulateIncomingMessage(
+          Message(
+            id: 'in-bob-1',
+            senderId: bob.id,
+            recipientId: alice.id,
+            encrypted: false,
+            senderName: 'Bob',
+            senderPublicKey: bob.user.publicKey,
+            drawing: sampleSketch(0.1, 0.2, 0.8, 0.8).toJson(),
+            timestamp: now.subtract(const Duration(hours: 1)),
+          ),
+        );
+        await session.simulateIncomingMessage(
+          Message(
+            id: 'out-bob-1',
+            senderId: alice.id,
+            recipientId: bob.id,
+            encrypted: false,
+            drawing: sampleSketch(0.1, 0.2, 0.8, 0.8).toJson(),
+            timestamp: now,
+          ),
+        );
+        // Carol: outgoing only, at T+1h. Newest message in the inbox.
+        await session.simulateIncomingMessage(
+          Message(
+            id: 'out-carol-1',
+            senderId: alice.id,
+            recipientId: carol.id,
+            encrypted: false,
+            drawing: sampleSketch(0.1, 0.2, 0.8, 0.8).toJson(),
+            timestamp: now.add(const Duration(hours: 1)),
+          ),
+        );
+
+        await tester.pumpWidget(PixelApp(injectedSession: session));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('nav_inbox')));
+        await tester.pumpAndSettle();
+
+        final bobTile = find.byKey(Key('inbox_thread_${bob.id}'));
+        final daveTile = find.byKey(Key('inbox_thread_${dave.id}'));
+        final carolTile = find.byKey(Key('inbox_thread_${carol.id}'));
+        expect(bobTile, findsOneWidget);
+        expect(daveTile, findsOneWidget);
+        expect(carolTile, findsOneWidget);
+
+        final bobPos = tester.getTopLeft(bobTile);
+        final davePos = tester.getTopLeft(daveTile);
+        final carolPos = tester.getTopLeft(carolTile);
+
+        // Both Bob and Dave have incoming, so they share the first row of the
+        // two-column grid; Bob's newer incoming puts him left of Dave.
+        expect(bobPos.dy, davePos.dy);
+        expect(bobPos.dx, lessThan(davePos.dx));
+        // Carol never sent anything, so she's on a lower row despite having
+        // the newest message in the inbox.
+        expect(bobPos.dy, lessThan(carolPos.dy));
+        expect(davePos.dy, lessThan(carolPos.dy));
+
+        await tester.pump(const Duration(seconds: 3));
+        await tester.pumpAndSettle();
+      },
+    );
+
+    testWidgets(
+      'inbox overview thread previews the latest incoming sketch, not your own',
+      (WidgetTester tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(420, 900);
+        addTearDown(tester.view.reset);
+
+        final alice = await LocalUser.generate(name: 'Alice');
+        final bob = await LocalUser.generate(name: 'Bob');
+        final session = FakeMessengerSession(alice);
+        addTearDown(session.disposeSession);
+
+        final now = DateTime.now();
+        final bobDrawing = sampleSketch(0.2, 0.3, 0.6, 0.9, inkIndex: 4);
+        final aliceDrawing = sampleSketch(0.1, 0.1, 0.8, 0.8, inkIndex: 2);
+
+        // Older incoming from Bob.
+        await session.simulateIncomingMessage(
+          Message(
+            id: 'in-bob-1',
+            senderId: bob.id,
+            recipientId: alice.id,
+            encrypted: false,
+            senderName: 'Bob',
+            senderPublicKey: bob.user.publicKey,
+            drawing: bobDrawing.toJson(),
+            timestamp: now.subtract(const Duration(hours: 1)),
+          ),
+        );
+        // Newer outgoing from Alice.
+        await session.simulateIncomingMessage(
+          Message(
+            id: 'out-alice-1',
+            senderId: alice.id,
+            recipientId: bob.id,
+            encrypted: false,
+            drawing: aliceDrawing.toJson(),
+            timestamp: now,
+          ),
+        );
+
+        await tester.pumpWidget(PixelApp(injectedSession: session));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('nav_inbox')));
+        await tester.pumpAndSettle();
+
+        final threadTile = find.byKey(Key('inbox_thread_${bob.id}'));
+        expect(threadTile, findsOneWidget);
+
+        final view = tester.widget<DecryptedDrawingView>(
+          find.descendant(
+            of: threadTile,
+            matching: find.byType(DecryptedDrawingView),
+          ),
+        );
+        expect(view.message.id, 'in-bob-1');
+        expect(jsonEncode(view.message.drawing), jsonEncode(bobDrawing.toJson()));
+        expect(
+          jsonEncode(view.message.drawing),
+          isNot(jsonEncode(aliceDrawing.toJson())),
+        );
+
+        await tester.pump(const Duration(seconds: 3));
+        await tester.pumpAndSettle();
+      },
+    );
+
+    testWidgets(
+      'inbox overview thread with only outgoing sketches shows placeholder',
+      (WidgetTester tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(420, 900);
+        addTearDown(tester.view.reset);
+
+        final alice = await LocalUser.generate(name: 'Alice');
+        final bob = await LocalUser.generate(name: 'Bob');
+        final session = FakeMessengerSession(alice);
+        addTearDown(session.disposeSession);
+
+        await session.simulateIncomingMessage(
+          Message(
+            id: 'out-only-1',
+            senderId: alice.id,
+            recipientId: bob.id,
+            encrypted: false,
+            drawing: sampleSketch(0.1, 0.1, 0.8, 0.8).toJson(),
+            timestamp: DateTime.now(),
+          ),
+        );
+
+        await tester.pumpWidget(PixelApp(injectedSession: session));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('nav_inbox')));
+        await tester.pumpAndSettle();
+
+        final threadTile = find.byKey(Key('inbox_thread_${bob.id}'));
+        expect(threadTile, findsOneWidget);
+        expect(
+          find.descendant(of: threadTile, matching: find.text('No sketches yet')),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: threadTile,
+            matching: find.byType(DecryptedDrawingView),
+          ),
+          findsNothing,
+        );
 
         await tester.pump(const Duration(seconds: 3));
         await tester.pumpAndSettle();

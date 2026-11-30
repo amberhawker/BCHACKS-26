@@ -38,6 +38,14 @@ class ChatThread {
       displayName.startsWith('@') ? displayName : '@$displayName';
 
   Message? get latestMessage => messages.isEmpty ? null : messages.last;
+
+  /// Latest message sent by the peer (not the local user), or null if none.
+  Message? get latestIncomingMessage {
+    for (var i = messages.length - 1; i >= 0; i--) {
+      if (messages[i].senderId == peerId) return messages[i];
+    }
+    return null;
+  }
 }
 
 /// Shared UI state & action coordinator above [MessengerSession].
@@ -253,6 +261,15 @@ class MessengerController extends ChangeNotifier {
     ];
 
     threads.sort((a, b) {
+      final ia = a.latestIncomingMessage;
+      final ib = b.latestIncomingMessage;
+      if (ia != null && ib != null) {
+        final cmp = ib.timestamp.compareTo(ia.timestamp);
+        if (cmp != 0) return cmp;
+        return a.peerId.compareTo(b.peerId);
+      }
+      if (ia != null) return -1;
+      if (ib != null) return 1;
       final ta = a.latestMessage?.timestamp;
       final tb = b.latestMessage?.timestamp;
       if (ta != null && tb != null) {

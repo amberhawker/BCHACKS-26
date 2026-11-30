@@ -221,7 +221,7 @@ class _PictoInboxScreenState extends State<PictoInboxScreen> {
     bool fillTitle,
   ) {
     final cardId = _threadCardId(thread);
-    final latest = thread.latestMessage;
+    final latest = thread.latestIncomingMessage;
     final minimized = _minimizedIds.contains(cardId);
     return RetroWindow(
       key: Key('inbox_thread_${thread.peerId}'),
@@ -235,15 +235,19 @@ class _PictoInboxScreenState extends State<PictoInboxScreen> {
       onMinimize: () => _toggleMinimized(cardId),
       onMaximize: () => _openThread(ctrl, thread),
       child: latest == null
-          ? SizedBox(
-              height: bodyHeight,
-              child: const Center(
-                child: Text(
-                  'No sketches yet',
-                  style: TextStyle(
-                    fontFamily: 'Minecraft',
-                    fontSize: 14,
-                    color: PictoPalette.wellBorder,
+          ? GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () => _openThread(ctrl, thread),
+              child: SizedBox(
+                height: bodyHeight,
+                child: const Center(
+                  child: Text(
+                    'No sketches yet',
+                    style: TextStyle(
+                      fontFamily: 'Minecraft',
+                      fontSize: 14,
+                      color: PictoPalette.wellBorder,
+                    ),
                   ),
                 ),
               ),
