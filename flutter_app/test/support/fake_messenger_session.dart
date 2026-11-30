@@ -262,7 +262,6 @@ class FakeMessengerSession extends ChangeNotifier implements MessengerSession {
     }
 
     final hadPrevious = _activeUnicastStore.hasActiveUnicast;
-    _retireOutgoingUnicasts();
     final active = await _activeUnicastStore.setUnicast(
       drawing: payload.toJson(),
     );
@@ -277,7 +276,6 @@ class FakeMessengerSession extends ChangeNotifier implements MessengerSession {
 
   @override
   Future<void> clearActiveUnicast() async {
-    _retireOutgoingUnicasts();
     await _activeUnicastStore.clear();
     notifyListeners();
   }

@@ -792,6 +792,65 @@ void main() {
     );
 
     testWidgets(
+      'thread keeps every broadcast from the same peer, not just the newest',
+      (WidgetTester tester) async {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(420, 900);
+        addTearDown(tester.view.reset);
+
+        final alice = await LocalUser.generate(name: 'Alice');
+        final bob = await LocalUser.generate(name: 'Bob');
+        final session = FakeMessengerSession(alice);
+        addTearDown(session.disposeSession);
+
+        // Regression test for dropped messages: Bob sends two separate
+        // broadcasts over time. Both must stay in the thread; previously only
+        // the newest unicast per sender survived.
+        final now = DateTime.now();
+        await session.simulateIncomingMessage(
+          Message(
+            id: 'in-bob-older',
+            senderId: bob.id,
+            recipientId: alice.id,
+            encrypted: false,
+            senderName: 'Bob',
+            senderPublicKey: bob.user.publicKey,
+            batchId: 'bob-batch-1',
+            drawing: sampleSketch(0.1, 0.2, 0.8, 0.8).toJson(),
+            timestamp: now.subtract(const Duration(hours: 2)),
+          ),
+        );
+        await session.simulateIncomingMessage(
+          Message(
+            id: 'in-bob-newer',
+            senderId: bob.id,
+            recipientId: alice.id,
+            encrypted: false,
+            senderName: 'Bob',
+            senderPublicKey: bob.user.publicKey,
+            batchId: 'bob-batch-2',
+            drawing: sampleSketch(0.2, 0.3, 0.6, 0.9, inkIndex: 4).toJson(),
+            timestamp: now.subtract(const Duration(hours: 1)),
+          ),
+        );
+
+        await tester.pumpWidget(PixelApp(injectedSession: session));
+        await tester.pumpAndSettle();
+
+        await tester.tap(find.byKey(const Key('nav_inbox')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(Key('inbox_thread_${bob.id}')));
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('inbox_window_in-bob-older')), findsOneWidget);
+        expect(find.byKey(const Key('inbox_window_in-bob-newer')), findsOneWidget);
+
+        await tester.pump(const Duration(seconds: 3));
+        await tester.pumpAndSettle();
+      },
+    );
+
+    testWidgets(
       'inbox orders threads by incoming activity, outgoing-only threads last',
       (WidgetTester tester) async {
         tester.view.devicePixelRatio = 1;
