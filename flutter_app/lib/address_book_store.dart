@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'message.dart';
+import 'message_verifier.dart';
 import 'user.dart';
 
 /// A peer automatically enrolled into the local device's Address Book upon
@@ -113,7 +114,9 @@ class ContactEntry {
 ///
 /// Contacts are local to this device (never synced globally across the mesh)
 /// and are automatically added whenever this peer receives a unicast message
-/// from another peer.
+/// from another peer. Sender public keys use trust-on-first-use pinning: the
+/// first verified key observed for a contact becomes immutable until the
+/// contact is manually removed.
 class AddressBookStore extends ChangeNotifier {
   static const String _contactsKey = 'address_book_contacts_v1';
   static const String _removedBeforeKey = 'address_book_removed_before_v1';
@@ -190,8 +193,14 @@ class AddressBookStore extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Inspects observed messages and automatically enrolls/updates senders of
-  /// unicasts addressed to [localUserId].
+  /// Inspects verified observed messages and automatically enrolls/updates
+  /// senders of unicasts addressed to [localUserId].
+  ///
+  /// The first non-empty sender key claimed by an enrolled message is pinned.
+  /// Later messages claiming a different key are ignored entirely so a mesh
+  /// peer cannot substitute keys or rewrite the pinned contact metadata. A
+  /// synced `users` document may refresh a display name, but never the pinned
+  /// key. Removing a contact is the explicit pin reset.
   ///
   /// Only persists and notifies listeners when at least one contact actually
   /// changed, avoiding redundant disk writes across observer emissions.
@@ -200,7 +209,8 @@ class AddressBookStore extends ChangeNotifier {
     required String localUserId,
     Map<String, User> knownUsersById = const {},
   }) async {
-    // Sort oldest -> newest so latest senderName / publicKey / lastReceivedAt win.
+    // Sort oldest -> newest so enrollment order matches arrival order and the
+    // first claimed key becomes the pin.
     final incomingUnicasts = messages
         .where(
           (m) =>
@@ -224,13 +234,17 @@ class AddressBookStore extends ChangeNotifier {
 
       final existing = _byUserId[senderId];
       final syncedUser = knownUsersById[senderId];
+      final messageKey = MessageVerifier.claimedSenderKey(msg);
+      final pinnedKey = _nonEmpty(existing?.publicKey);
 
-      final envelopeKey = _extractEnvelopeSenderKey(msg.drawing);
-      final resolvedPublicKey =
-          _nonEmpty(msg.senderPublicKey) ??
-          _nonEmpty(envelopeKey) ??
-          _nonEmpty(syncedUser?.publicKey) ??
-          existing?.publicKey;
+      if (pinnedKey != null && messageKey != null && messageKey != pinnedKey) {
+        debugPrint(
+          'Ignoring message from $senderId claiming a different sender public key',
+        );
+        continue;
+      }
+
+      final resolvedPublicKey = pinnedKey ?? messageKey;
 
       final resolvedName =
           _nonEmpty(syncedUser?.name) ??
@@ -264,15 +278,15 @@ class AddressBookStore extends ChangeNotifier {
       }
     }
 
-    // Also refresh remote names/publicKeys for already-enrolled contacts when a
-    // synced `User` profile arrives or updates.
+    // Also refresh remote names for already-enrolled contacts when a synced
+    // `User` profile arrives or updates. Synced user documents are writable by
+    // mesh peers, so they must never replace a pinned public key.
     for (final entry in List.of(_byUserId.entries)) {
       final synced = knownUsersById[entry.key];
       if (synced == null || synced.deleted) continue;
       final current = entry.value;
       final updated = current.copyWith(
         name: _nonEmpty(synced.name) ?? current.name,
-        publicKey: _nonEmpty(synced.publicKey) ?? current.publicKey,
       );
       if (updated != current) {
         _byUserId[entry.key] = updated;
@@ -335,16 +349,6 @@ class AddressBookStore extends ChangeNotifier {
     );
     await prefs.setString(_contactsKey, serializedContacts);
     await prefs.setString(_removedBeforeKey, serializedRemoved);
-  }
-
-  static String? _extractEnvelopeSenderKey(Object? drawing) {
-    if (drawing is Map) {
-      final val = drawing['senderPublicKey'];
-      if (val is String && val.trim().isNotEmpty) {
-        return val.trim();
-      }
-    }
-    return null;
   }
 
   static String? _nonEmpty(String? value) {

@@ -6,6 +6,8 @@ import 'package:flutter_quickstart/drawing_model.dart';
 import 'package:flutter_quickstart/mesh_config.dart';
 import 'package:flutter_quickstart/mesh_peer_resolver.dart';
 import 'package:flutter_quickstart/message.dart';
+import 'package:flutter_quickstart/message_crypto.dart';
+import 'package:flutter_quickstart/message_verifier.dart';
 import 'package:flutter_quickstart/messenger_session.dart';
 import 'package:flutter_quickstart/user.dart';
 import 'package:flutter_quickstart/widgets/drawing_canvas.dart' show kBitmapPalette;
@@ -119,7 +121,7 @@ class FakeMessengerSession extends ChangeNotifier implements MessengerSession {
     if (!message.encrypted) {
       return SynchronousFuture<Object>(message.drawing);
     }
-    final key = message.id ?? '${message.timestamp.microsecondsSinceEpoch}';
+    final key = MessageVerifier.fingerprint(message);
     return _decryptCache.putIfAbsent(key, () {
       final peerId = message.senderId == _localUser.id
           ? message.recipientId
@@ -145,7 +147,17 @@ class FakeMessengerSession extends ChangeNotifier implements MessengerSession {
     final now = DateTime.now().toUtc();
 
     for (final peer in targets) {
-      final msg = Message(
+      final contact = _addressBookStore.getContact(peer.userId);
+      final pinnedKey = contact != null && contact.hasPublicKey
+          ? contact.publicKey!.trim()
+          : null;
+      final nearbyKey = peer.publicKey?.trim();
+      final recipientPublicKey = pinnedKey ??
+          (nearbyKey != null && nearbyKey.isNotEmpty ? nearbyKey : null);
+      if (recipientPublicKey == null) {
+        continue;
+      }
+      final unsigned = Message(
         id: generateId(),
         senderId: _localUser.id,
         recipientId: peer.userId,
@@ -155,6 +167,13 @@ class FakeMessengerSession extends ChangeNotifier implements MessengerSession {
         senderName: _localUser.user.name,
         senderPublicKey: _localUser.user.publicKey,
         batchId: active.batchId,
+      );
+      final msg = unsigned.copyWith(
+        auth: await MessageCrypto.authenticateUnicast(
+          message: unsigned,
+          sender: _localUser,
+          recipientPublicKey: recipientPublicKey,
+        ),
       );
       _rawMessages.insert(0, msg);
       sent.add(msg);

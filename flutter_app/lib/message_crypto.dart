@@ -27,6 +27,8 @@ class MessageCrypto {
   static const int _version = 1;
   static const String _algorithm = 'x25519-chacha20-poly1305';
   static final List<int> _hkdfInfo = utf8.encode('ditto-mesh-message-v1');
+  static final List<int> _unicastAuthHkdfInfo =
+      utf8.encode('ditto-mesh-unicast-auth-v1');
 
   static final X25519 _x25519 = X25519();
   static final Hkdf _hkdf = Hkdf(hmac: Hmac.sha256(), outputLength: 32);
@@ -56,6 +58,7 @@ class MessageCrypto {
     final sharedKey = await _deriveSharedKey(
       localKeyPair: sender.keyPair,
       remotePublicKeyBase64: recipientPubKeyBase64,
+      info: _hkdfInfo,
     );
 
     final plaintext = utf8.encode(jsonEncode(drawing));
@@ -75,6 +78,97 @@ class MessageCrypto {
       'ciphertext': base64Encode(secretBox.cipherText),
       'mac': base64Encode(secretBox.mac.bytes),
     };
+  }
+
+  /// Computes the authentication tag for an unencrypted unicast [message].
+  ///
+  /// The HMAC key is derived from the X25519 shared secret between [sender]
+  /// and the recipient, so only the two endpoints can produce a valid tag for
+  /// this sender/recipient pair. The canonical input binds the addressing,
+  /// sender metadata, timestamp, batch, and drawing payload while excluding
+  /// mutable delivery state such as seen/deleted/reactions.
+  static Future<String> authenticateUnicast({
+    required Message message,
+    required LocalUser sender,
+    required String recipientPublicKey,
+  }) async {
+    final macKey = await _deriveSharedKey(
+      localKeyPair: sender.keyPair,
+      remotePublicKeyBase64: recipientPublicKey,
+      info: _unicastAuthHkdfInfo,
+    );
+    final mac = await Hmac.sha256().calculateMac(
+      _unicastCanonicalBytes(message),
+      secretKey: macKey,
+    );
+    return base64Encode(mac.bytes);
+  }
+
+  /// Verifies the authentication tag on an unencrypted unicast [message].
+  ///
+  /// Returns `false` for encrypted messages, missing or malformed tags, malformed
+  /// keys, or any other authentication failure.
+  static Future<bool> verifyUnicast({
+    required Message message,
+    required LocalUser reader,
+    required String senderPublicKey,
+  }) async {
+    final encodedTag = message.auth;
+    if (message.encrypted || encodedTag == null || encodedTag.trim().isEmpty) {
+      return false;
+    }
+
+    try {
+      final macKey = await _deriveSharedKey(
+        localKeyPair: reader.keyPair,
+        remotePublicKeyBase64: senderPublicKey,
+        info: _unicastAuthHkdfInfo,
+      );
+      final expected = await Hmac.sha256().calculateMac(
+        _unicastCanonicalBytes(message),
+        secretKey: macKey,
+      );
+      final actual = Mac(base64Decode(encodedTag.trim()));
+      return actual == expected;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static List<int> _unicastCanonicalBytes(Message message) => utf8.encode(
+        jsonEncode(
+          _canonical([
+            1,
+            message.senderId,
+            message.recipientId,
+            message.senderPublicKey,
+            message.senderName,
+            message.batchId,
+            message.timestamp.toUtc().toIso8601String(),
+            message.drawing,
+          ]),
+        ),
+      );
+
+  static Object? _canonical(Object? value) {
+    if (value is Map) {
+      final entries = [
+        for (final entry in value.entries)
+          MapEntry(entry.key.toString(), _canonical(entry.value)),
+      ]..sort((a, b) => a.key.compareTo(b.key));
+      final result = <String, Object?>{};
+      for (final entry in entries) {
+        result[entry.key] = entry.value;
+      }
+      return result;
+    }
+    if (value is List) {
+      return value.map(_canonical).toList();
+    }
+    if (value is double && value.isFinite && value == value.roundToDouble()) {
+      return value.toInt();
+    }
+    return value;
   }
 
   /// Decrypts [message.drawing] for [reader].
@@ -169,6 +263,7 @@ class MessageCrypto {
       final sharedKey = await _deriveSharedKey(
         localKeyPair: reader.keyPair,
         remotePublicKeyBase64: remotePublicKeyBase64,
+        info: _hkdfInfo,
       );
 
       final secretBox = SecretBox(
@@ -199,6 +294,7 @@ class MessageCrypto {
   static Future<SecretKey> _deriveSharedKey({
     required SimpleKeyPair localKeyPair,
     required String remotePublicKeyBase64,
+    required List<int> info,
   }) async {
     final remotePublicKey = SimplePublicKey(
       base64Decode(remotePublicKeyBase64),
@@ -208,9 +304,14 @@ class MessageCrypto {
       keyPair: localKeyPair,
       remotePublicKey: remotePublicKey,
     );
+    // Some X25519 backends return an all-zero secret for low-order keys.
+    final secretBytes = await sharedSecret.extractBytes();
+    if (secretBytes.every((byte) => byte == 0)) {
+      throw ArgumentError('Invalid X25519 peer public key.');
+    }
     return _hkdf.deriveKey(
       secretKey: sharedSecret,
-      info: _hkdfInfo,
+      info: info,
     );
   }
 

@@ -1,9 +1,11 @@
 import 'dart:async';
 
 import 'package:ditto_live/ditto_live.dart';
+import 'package:flutter/foundation.dart';
 
 import 'mesh_peer_resolver.dart';
 import 'message.dart';
+import 'message_crypto.dart';
 import 'user.dart';
 
 /// Owns the `users` and `messages` collections plus Ditto `presence` metadata
@@ -114,16 +116,18 @@ class MessagesRepository {
     );
   }
 
-  /// Inserts a single unencrypted unicast [Message] addressed to [recipientId],
-  /// readable/decryptable by any mesh participant.
+  /// Inserts a single authenticated, unencrypted unicast [Message] addressed to
+  /// [recipientId], readable by any mesh participant but forgeable only by the
+  /// two endpoints sharing the X25519 secret.
   Future<Message> sendUnencryptedMessage({
     required String recipientId,
+    required String recipientPublicKey,
     required Object drawing,
     String? batchId,
     DateTime? timestamp,
   }) async {
     final trimmedName = _localUser.user.name.trim();
-    final message = Message(
+    final unsigned = Message(
       id: generateId(),
       senderId: _localUser.id,
       recipientId: recipientId,
@@ -134,6 +138,12 @@ class MessagesRepository {
       senderPublicKey: _localUser.user.publicKey,
       batchId: batchId,
     );
+    final auth = await MessageCrypto.authenticateUnicast(
+      message: unsigned,
+      sender: _localUser,
+      recipientPublicKey: recipientPublicKey,
+    );
+    final message = unsigned.copyWith(auth: auth);
     await _ditto.store.execute(
       "INSERT INTO messages DOCUMENTS (:message)",
       arguments: {"message": message.toJson()},
@@ -150,22 +160,29 @@ class MessagesRepository {
     String? batchId,
     DateTime? timestamp,
   }) async {
-    final uniqueTargets = <String>{};
+    final targetKeys = <String, String>{};
     for (final peer in peers) {
-      if (peer.userId.isNotEmpty && peer.userId != _localUser.id) {
-        uniqueTargets.add(peer.userId);
+      if (peer.userId.isEmpty || peer.userId == _localUser.id) continue;
+      final key = peer.publicKey?.trim();
+      if (key == null || key.isEmpty) {
+        debugPrint(
+          'Skipping unauthenticated nearby unicast to ${peer.userId}: missing public key',
+        );
+        continue;
       }
+      targetKeys.putIfAbsent(peer.userId, () => key);
     }
-    if (uniqueTargets.isEmpty) return const [];
+    if (targetKeys.isEmpty) return const [];
 
     final sharedBatchId =
         (batchId != null && batchId.isNotEmpty) ? batchId : generateId();
     final now = (timestamp ?? DateTime.now()).toUtc();
     final sent = <Message>[];
 
-    for (final targetUserId in uniqueTargets) {
+    for (final targetUserId in targetKeys.keys) {
       final msg = await sendUnencryptedMessage(
         recipientId: targetUserId,
+        recipientPublicKey: targetKeys[targetUserId]!,
         drawing: drawing,
         batchId: sharedBatchId,
         timestamp: now,

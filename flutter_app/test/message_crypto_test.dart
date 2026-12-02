@@ -178,4 +178,195 @@ void main() {
       );
     });
   });
+
+  group('Authenticated plaintext unicasts', () {
+    Future<Message> signedUnicast(
+      LocalUser sender,
+      LocalUser recipient, {
+      Object drawing = const {'strokes': []},
+      String? senderName,
+      String? batchId,
+      DateTime? timestamp,
+    }) async {
+      final unsigned = Message(
+        id: 'unicast-test',
+        senderId: sender.id,
+        recipientId: recipient.id,
+        drawing: drawing,
+        timestamp: timestamp ?? DateTime.utc(2026, 11, 29, 12),
+        senderName: senderName ?? sender.user.name,
+        senderPublicKey: sender.user.publicKey,
+        batchId: batchId ?? 'batch-1',
+      );
+      final auth = await MessageCrypto.authenticateUnicast(
+        message: unsigned,
+        sender: sender,
+        recipientPublicKey: recipient.user.publicKey!,
+      );
+      return unsigned.copyWith(auth: auth);
+    }
+
+    test('Alice to Bob round-trip verifies', () async {
+      final alice = await LocalUser.generate(name: 'Alice');
+      final bob = await LocalUser.generate(name: 'Bob');
+
+      final signed = await signedUnicast(alice, bob);
+
+      expect(
+        await MessageCrypto.verifyUnicast(
+          message: signed,
+          reader: bob,
+          senderPublicKey: alice.user.publicKey!,
+        ),
+        isTrue,
+      );
+    });
+
+    test('verification fails when any authenticated field is tampered with',
+        () async {
+      final alice = await LocalUser.generate(name: 'Alice');
+      final bob = await LocalUser.generate(name: 'Bob');
+      final carol = await LocalUser.generate(name: 'Carol');
+      final signed = await signedUnicast(alice, bob);
+
+      final tampered = <String, Message>{
+        'drawing': signed.copyWith(drawing: const {'strokes': [1]}),
+        'senderId': signed.copyWith(senderId: carol.id),
+        'recipientId': signed.copyWith(recipientId: carol.id),
+        'senderPublicKey':
+            signed.copyWith(senderPublicKey: carol.user.publicKey),
+        'senderName': signed.copyWith(senderName: 'Mallory'),
+        'batchId': signed.copyWith(batchId: 'batch-2'),
+        'timestamp': signed.copyWith(
+          timestamp: signed.timestamp.add(const Duration(seconds: 1)),
+        ),
+      };
+
+      for (final entry in tampered.entries) {
+        expect(
+          await MessageCrypto.verifyUnicast(
+            message: entry.value,
+            reader: bob,
+            senderPublicKey: alice.user.publicKey!,
+          ),
+          isFalse,
+          reason: entry.key,
+        );
+      }
+    });
+
+    test('verification fails when auth is missing', () async {
+      final alice = await LocalUser.generate(name: 'Alice');
+      final bob = await LocalUser.generate(name: 'Bob');
+      final signed = await signedUnicast(alice, bob);
+      final unsigned = Message(
+        id: signed.id,
+        senderId: signed.senderId,
+        recipientId: signed.recipientId,
+        drawing: signed.drawing,
+        timestamp: signed.timestamp,
+        senderName: signed.senderName,
+        senderPublicKey: signed.senderPublicKey,
+        batchId: signed.batchId,
+      );
+
+      expect(
+        await MessageCrypto.verifyUnicast(
+          message: unsigned,
+          reader: bob,
+          senderPublicKey: alice.user.publicKey!,
+        ),
+        isFalse,
+      );
+    });
+
+    test('third party cannot forge a tag for a message claiming another sender',
+        () async {
+      final alice = await LocalUser.generate(name: 'Alice');
+      final bob = await LocalUser.generate(name: 'Bob');
+      final carol = await LocalUser.generate(name: 'Carol');
+
+      final forged = Message(
+        id: 'forged',
+        senderId: bob.id,
+        recipientId: alice.id,
+        drawing: const {'strokes': ['carol wrote this']},
+        timestamp: DateTime.utc(2026, 11, 29, 12),
+        senderName: 'Bob',
+        senderPublicKey: bob.user.publicKey,
+      );
+      final carolTag = await MessageCrypto.authenticateUnicast(
+        message: forged,
+        sender: carol,
+        recipientPublicKey: alice.user.publicKey!,
+      );
+      final taggedForgery = forged.copyWith(auth: carolTag);
+
+      expect(
+        await MessageCrypto.verifyUnicast(
+          message: taggedForgery,
+          reader: alice,
+          senderPublicKey: bob.user.publicKey!,
+        ),
+        isFalse,
+      );
+    });
+
+    test('canonicalization survives reordered maps and integral doubles',
+        () async {
+      final alice = await LocalUser.generate(name: 'Alice');
+      final bob = await LocalUser.generate(name: 'Bob');
+      final signed = await signedUnicast(
+        alice,
+        bob,
+        drawing: const {
+          'z': 2,
+          'a': {'x': 1, 'y': 'same'},
+        },
+      );
+      final canonicalEquivalent = signed.copyWith(
+        drawing: {
+          'a': {'y': 'same', 'x': 1.0},
+          'z': 2.0,
+        },
+      );
+
+      expect(
+        await MessageCrypto.verifyUnicast(
+          message: canonicalEquivalent,
+          reader: bob,
+          senderPublicKey: alice.user.publicKey!,
+        ),
+        isTrue,
+      );
+    });
+
+    test('auth survives a JSON round-trip', () async {
+      final alice = await LocalUser.generate(name: 'Alice');
+      final bob = await LocalUser.generate(name: 'Bob');
+      final signed = await signedUnicast(
+        alice,
+        bob,
+        drawing: const {
+          'strokes': [
+            {'width': 2, 'points': [0, 1, 2]},
+          ],
+        },
+      );
+
+      final decoded = Message.fromJson(
+        jsonDecode(jsonEncode(signed.toJson())) as Map<String, dynamic>,
+      );
+
+      expect(decoded.auth, signed.auth);
+      expect(
+        await MessageCrypto.verifyUnicast(
+          message: decoded,
+          reader: bob,
+          senderPublicKey: alice.user.publicKey!,
+        ),
+        isTrue,
+      );
+    });
+  });
 }

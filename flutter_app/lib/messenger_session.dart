@@ -11,6 +11,7 @@ import 'local_user_store.dart';
 import 'mesh_config.dart';
 import 'mesh_peer_resolver.dart';
 import 'message.dart';
+import 'message_verifier.dart';
 import 'messages_repository.dart';
 import 'user.dart';
 
@@ -86,7 +87,9 @@ class DittoMessengerSession extends ChangeNotifier implements MessengerSession {
   StreamSubscription<PresenceGraph>? _presenceSub;
 
   final Map<String, Future<Object>> _decryptedPayloadCache = {};
+  final Map<String, Future<String?>> _senderKeyVerificationCache = {};
   final Map<String, Set<String>> _inFlightUnicastPeersByBatch = {};
+  int _messagesStreamGeneration = 0;
 
   LocalUser _localUser;
   PresenceGraph? _latestGraph;
@@ -207,8 +210,10 @@ class DittoMessengerSession extends ChangeNotifier implements MessengerSession {
   }
 
   void _bindMessagesStream() {
+    _messagesStreamGeneration++;
     _messagesSub?.cancel();
     _messagesSub = _repository.messageChanges?.listen((result) async {
+      final generation = ++_messagesStreamGeneration;
       final parsed = <Message>[];
       for (final item in result.items) {
         try {
@@ -218,11 +223,81 @@ class DittoMessengerSession extends ChangeNotifier implements MessengerSession {
         }
       }
       parsed.sort((a, b) => b.timestamp.compareTo(a.timestamp));
-      _rawObservedMessages = parsed;
+
+      bool isIncoming(Message message) =>
+          message.recipientId == _localUser.id &&
+          message.senderId != _localUser.id;
+
+      final verificationFutures = <String, Future<String?>>{};
+      for (final message in parsed.where(isIncoming)) {
+        final fingerprint = MessageVerifier.fingerprint(message);
+        verificationFutures[fingerprint] =
+            _senderKeyVerificationCache.putIfAbsent(
+          fingerprint,
+          () => MessageVerifier.verifyIncoming(
+            message,
+            reader: _localUser,
+            pinnedKey:
+                _addressBookStore.getContact(message.senderId)?.publicKey,
+          ),
+        );
+      }
+      if (verificationFutures.isNotEmpty) {
+        await Future.wait(verificationFutures.values);
+      }
+      if (_disposed || generation != _messagesStreamGeneration) return;
+
+      final verifiedKeys = <String, String?>{};
+      for (final entry in verificationFutures.entries) {
+        verifiedKeys[entry.key] = await entry.value;
+      }
+
+      final verifiedParsed = <Message>[];
+      for (final message in parsed) {
+        if (message.senderId != _localUser.id && !isIncoming(message)) {
+          debugPrint('Dropping message not addressed to local user');
+          continue;
+        }
+        if (isIncoming(message)) {
+          final fingerprint = MessageVerifier.fingerprint(message);
+          if (verifiedKeys[fingerprint] == null) {
+            debugPrint(
+              'Dropping unverified message ${message.id ?? '(no id)'} from ${message.senderId}',
+            );
+            continue;
+          }
+        }
+        verifiedParsed.add(message);
+      }
+
+      await _addressBookStore.enrollFromMessages(
+        verifiedParsed,
+        localUserId: _localUser.id,
+        knownUsersById: _usersById,
+      );
+      if (_disposed || generation != _messagesStreamGeneration) return;
+
+      final filtered = <Message>[];
+      for (final message in verifiedParsed) {
+        if (isIncoming(message)) {
+          final contact = _addressBookStore.getContact(message.senderId);
+          final contactKey = contact?.publicKey?.trim();
+          if (contact != null &&
+              contact.hasPublicKey &&
+              MessageVerifier.claimedSenderKey(message) != contactKey) {
+            debugPrint(
+              'Dropping message ${message.id ?? '(no id)'} conflicting with pinned key for ${message.senderId}',
+            );
+            continue;
+          }
+        }
+        filtered.add(message);
+      }
+      _rawObservedMessages = List.unmodifiable(filtered);
 
       final active = _activeUnicastStore.activeUnicast;
       if (active != null) {
-        final alreadySentTo = parsed
+        final alreadySentTo = filtered
             .where(
               (m) =>
                   !m.deleted &&
@@ -239,11 +314,6 @@ class DittoMessengerSession extends ChangeNotifier implements MessengerSession {
       }
 
       _rebuildMessages();
-      await _addressBookStore.enrollFromMessages(
-        parsed,
-        localUserId: _localUser.id,
-        knownUsersById: _usersById,
-      );
       _safeNotify();
     });
   }
@@ -308,8 +378,22 @@ class DittoMessengerSession extends ChangeNotifier implements MessengerSession {
           break;
         }
         try {
+          final contact = _addressBookStore.getContact(peer.userId);
+          final pinnedKey = contact != null && contact.hasPublicKey
+              ? contact.publicKey!.trim()
+              : null;
+          final nearbyKey = peer.publicKey?.trim();
+          final recipientPublicKey = pinnedKey ??
+              (nearbyKey != null && nearbyKey.isNotEmpty ? nearbyKey : null);
+          if (recipientPublicKey == null) {
+            debugPrint(
+              'Skipping active unicast to ${peer.userId}: missing recipient public key',
+            );
+            continue;
+          }
           final msg = await _repository.sendUnencryptedMessage(
             recipientId: peer.userId,
+            recipientPublicKey: recipientPublicKey,
             drawing: active.drawing,
             batchId: batchId,
             timestamp: now,
@@ -436,24 +520,7 @@ class DittoMessengerSession extends ChangeNotifier implements MessengerSession {
     if (contact != null && contact.hasPublicKey) {
       return contact.toUser();
     }
-    final synced = _usersById[userId];
-    if (synced != null &&
-        synced.publicKey != null &&
-        synced.publicKey!.isNotEmpty) {
-      return synced;
-    }
-    for (final nearby in _nearbyPeers) {
-      if (nearby.userId == userId &&
-          nearby.publicKey != null &&
-          nearby.publicKey!.isNotEmpty) {
-        return User(
-          id: nearby.userId,
-          name: nearby.displayLabel,
-          publicKey: nearby.publicKey,
-        );
-      }
-    }
-    return contact?.toUser() ?? synced;
+    return null;
   }
 
   @override
@@ -461,8 +528,7 @@ class DittoMessengerSession extends ChangeNotifier implements MessengerSession {
     if (!message.encrypted) {
       return SynchronousFuture<Object>(message.drawing);
     }
-    final cacheKey = message.id ??
-        '${message.senderId}:${message.recipientId}:${message.timestamp.microsecondsSinceEpoch}';
+    final cacheKey = MessageVerifier.fingerprint(message);
     return _decryptedPayloadCache.putIfAbsent(cacheKey, () async {
       try {
         final peerId = message.senderId == _localUser.id
@@ -569,8 +635,10 @@ class DittoMessengerSession extends ChangeNotifier implements MessengerSession {
       _addressBookStore.setNickname(userId, nickname);
 
   @override
-  Future<void> removeContact(String userId) =>
-      _addressBookStore.removeContact(userId);
+  Future<void> removeContact(String userId) async {
+    _senderKeyVerificationCache.clear();
+    await _addressBookStore.removeContact(userId);
+  }
 
   @override
   Future<void> resetIdentityAndAddressBook() async {
@@ -581,6 +649,7 @@ class DittoMessengerSession extends ChangeNotifier implements MessengerSession {
     await _addressBookStore.clear();
     _inFlightUnicastPeersByBatch.clear();
     _decryptedPayloadCache.clear();
+    _senderKeyVerificationCache.clear();
     _rawObservedMessages = const [];
     _messages = const [];
 
@@ -611,10 +680,8 @@ class DittoMessengerSession extends ChangeNotifier implements MessengerSession {
         recipient: resolvedUser,
         drawing: plaintext,
       );
-      if (encryptedMessage.id != null) {
-        _decryptedPayloadCache[encryptedMessage.id!] =
-            SynchronousFuture<Object>(plaintext);
-      }
+      _decryptedPayloadCache[MessageVerifier.fingerprint(encryptedMessage)] =
+          SynchronousFuture<Object>(plaintext);
       return SendSketchResult([encryptedMessage], directRecipient: recipient);
     }
 
@@ -707,7 +774,7 @@ class DittoMessengerSession extends ChangeNotifier implements MessengerSession {
   Future<void> deleteMessage(Message message) async {
     final id = message.id;
     if (id == null) return;
-    _decryptedPayloadCache.remove(id);
+    _decryptedPayloadCache.remove(MessageVerifier.fingerprint(message));
 
     if (message.senderId == _localUser.id && !message.encrypted) {
       final recipient = message.recipientId?.trim();
