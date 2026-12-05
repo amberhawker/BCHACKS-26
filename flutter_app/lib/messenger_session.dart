@@ -12,6 +12,7 @@ import 'mesh_config.dart';
 import 'mesh_peer_resolver.dart';
 import 'message.dart';
 import 'messages_repository.dart';
+import 'sketch_notifications.dart';
 import 'user.dart';
 
 /// Result of either setting the local user's main unicast (which broadcasts to
@@ -80,6 +81,8 @@ class DittoMessengerSession extends ChangeNotifier implements MessengerSession {
   final ActiveUnicastStore _activeUnicastStore;
   final MessagesRepository _repository;
   final MeshConfig _meshConfig;
+  final SketchNotifications _notifications;
+  final DateTime _sessionOpenedAt = DateTime.now().toUtc();
 
   StreamSubscription<QueryResult>? _messagesSub;
   StreamSubscription<QueryResult>? _usersSub;
@@ -94,6 +97,7 @@ class DittoMessengerSession extends ChangeNotifier implements MessengerSession {
   List<DiscoveredMeshPeer> _nearbyPeers = const [];
   List<Message> _rawObservedMessages = const [];
   List<Message> _messages = const [];
+  final Set<String> _notifiedMessageIds = <String>{};
   Map<String, User> _usersById = const {};
   bool _disposed = false;
 
@@ -105,11 +109,13 @@ class DittoMessengerSession extends ChangeNotifier implements MessengerSession {
     required MessagesRepository repository,
     required LocalUser localUser,
     required MeshConfig meshConfig,
+    required SketchNotifications notifications,
   })  : _manager = manager,
         _localUserStore = localUserStore,
         _addressBookStore = addressBookStore,
         _activeUnicastStore = activeUnicastStore,
         _repository = repository,
+        _notifications = notifications,
         _localUser = localUser,
         _meshConfig = meshConfig,
         _includeCloudPeersForDev = meshConfig.devAllowCloudPeers,
@@ -128,15 +134,22 @@ class DittoMessengerSession extends ChangeNotifier implements MessengerSession {
     AddressBookStore? addressBookStore,
     ActiveUnicastStore? activeUnicastStore,
     MeshConfig? meshConfig,
+    SketchNotifications? notifications,
   }) async {
     final config = meshConfig ?? MeshConfig.fromDotEnv();
     final dittoManager = manager ?? DittoManager();
+    final sketchNotifications = notifications ?? LocalSketchNotifications();
     final bookStore = addressBookStore ?? AddressBookStore();
     final unicastStore = activeUnicastStore ?? ActiveUnicastStore();
     await bookStore.load();
     await unicastStore.load();
 
     final localUser = await localUserStore.loadOrCreate();
+    try {
+      await sketchNotifications.initialize();
+    } catch (e) {
+      debugPrint('Notifications unavailable: $e');
+    }
     await dittoManager.open();
 
     final repository = MessagesRepository(
@@ -154,6 +167,7 @@ class DittoMessengerSession extends ChangeNotifier implements MessengerSession {
       repository: repository,
       localUser: localUser,
       meshConfig: config,
+      notifications: sketchNotifications,
     );
   }
 
@@ -218,7 +232,32 @@ class DittoMessengerSession extends ChangeNotifier implements MessengerSession {
         }
       }
       parsed.sort((a, b) => b.timestamp.compareTo(a.timestamp));
+      final alerts = incomingMessagesRequiringNotification(
+        messages: parsed,
+        localUserId: _localUser.id,
+        previouslyObservedIds: {
+          for (final message in _rawObservedMessages)
+            if (message.id != null) message.id!,
+        },
+        sessionOpenedAt: _sessionOpenedAt,
+      )
+          .where(
+            (message) =>
+                message.id != null && !_notifiedMessageIds.contains(message.id),
+          )
+          .toList();
       _rawObservedMessages = parsed;
+
+      for (final message in alerts) {
+        final id = message.id;
+        if (id == null) continue;
+        _notifiedMessageIds.add(id);
+        unawaited(
+          _notifications.showIncomingSketch(message).catchError((Object e) {
+            debugPrint('Could not show sketch notification: $e');
+          }),
+        );
+      }
 
       final active = _activeUnicastStore.activeUnicast;
       if (active != null) {

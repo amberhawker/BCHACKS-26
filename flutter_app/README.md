@@ -7,6 +7,10 @@ Draw or add text on the canvas, then use **Send to** to choose how to share it:
 
 Open **Inbox** to view and reply to sketches or add reactions. **Settings** is where you change your display name and manage your address book.
 
+## Notifications
+
+Android and iOS ask for notification permission when the mesh session starts. A new unseen sketch addressed to you raises a local system notification while the app or its background mesh service is alive. These are mesh-triggered local notifications, not FCM or APNs push notifications, so a fully terminated app cannot receive them until it runs again.
+
 ## Setup
 
 Install Flutter (this repo pins 3.50.1 in `.fvmrc`).
@@ -21,7 +25,7 @@ Fill in `DITTO_DATABASE_ID`, `DITTO_DEVELOPMENT_TOKEN`, and `DITTO_SERVER_URL` i
 
 ## Run on Android
 
-Set up the Android SDK (API 36) and JDK 17. Connect an Android device or start an emulator, then run from the repository root:
+Set up the Android SDK (API 37) and JDK 17. Connect an Android device or start an emulator, then run from the repository root:
 
 ```sh
 cd flutter_app
