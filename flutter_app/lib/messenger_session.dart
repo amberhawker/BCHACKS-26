@@ -82,7 +82,6 @@ class DittoMessengerSession extends ChangeNotifier implements MessengerSession {
   final MessagesRepository _repository;
   final MeshConfig _meshConfig;
   final SketchNotifications _notifications;
-  final DateTime _sessionOpenedAt = DateTime.now().toUtc();
 
   StreamSubscription<QueryResult>? _messagesSub;
   StreamSubscription<QueryResult>? _usersSub;
@@ -98,6 +97,7 @@ class DittoMessengerSession extends ChangeNotifier implements MessengerSession {
   List<Message> _rawObservedMessages = const [];
   List<Message> _messages = const [];
   final Set<String> _notifiedMessageIds = <String>{};
+  bool _receivedInitialMessageSnapshot = false;
   Map<String, User> _usersById = const {};
   bool _disposed = false;
 
@@ -232,20 +232,24 @@ class DittoMessengerSession extends ChangeNotifier implements MessengerSession {
         }
       }
       parsed.sort((a, b) => b.timestamp.compareTo(a.timestamp));
-      final alerts = incomingMessagesRequiringNotification(
-        messages: parsed,
-        localUserId: _localUser.id,
-        previouslyObservedIds: {
-          for (final message in _rawObservedMessages)
-            if (message.id != null) message.id!,
-        },
-        sessionOpenedAt: _sessionOpenedAt,
-      )
-          .where(
-            (message) =>
-                message.id != null && !_notifiedMessageIds.contains(message.id),
-          )
-          .toList();
+      final isInitialSnapshot = !_receivedInitialMessageSnapshot;
+      _receivedInitialMessageSnapshot = true;
+      final alerts = isInitialSnapshot
+          ? const <Message>[]
+          : incomingMessagesRequiringNotification(
+              messages: parsed,
+              localUserId: _localUser.id,
+              previouslyObservedIds: {
+                for (final message in _rawObservedMessages)
+                  if (message.id != null) message.id!,
+              },
+            )
+              .where(
+                (message) =>
+                    message.id != null &&
+                    !_notifiedMessageIds.contains(message.id),
+              )
+              .toList();
       _rawObservedMessages = parsed;
 
       for (final message in alerts) {

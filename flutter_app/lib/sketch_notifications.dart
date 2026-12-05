@@ -80,13 +80,13 @@ class LocalSketchNotifications implements SketchNotifications {
 
 /// Returns newly arrived incoming messages that should alert the user.
 ///
-/// The session-open cutoff prevents old mesh history replaying as a burst of
-/// notifications when the app starts and syncs its existing Ditto store.
+/// Callers suppress their first store snapshot separately. After that point, a
+/// message with a previously unseen document ID is a new delivery even when its
+/// sender-side creation timestamp is old.
 List<Message> incomingMessagesRequiringNotification({
   required Iterable<Message> messages,
   required String localUserId,
   required Set<String> previouslyObservedIds,
-  required DateTime sessionOpenedAt,
 }) {
   final alerts = <Message>[];
   for (final message in messages) {
@@ -96,8 +96,7 @@ List<Message> incomingMessagesRequiringNotification({
         message.deleted ||
         message.seen ||
         message.senderId == localUserId ||
-        message.recipientId != localUserId ||
-        message.timestamp.isBefore(sessionOpenedAt)) {
+        message.recipientId != localUserId) {
       continue;
     }
     alerts.add(message);
