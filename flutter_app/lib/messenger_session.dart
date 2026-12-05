@@ -96,8 +96,6 @@ class DittoMessengerSession extends ChangeNotifier implements MessengerSession {
   List<DiscoveredMeshPeer> _nearbyPeers = const [];
   List<Message> _rawObservedMessages = const [];
   List<Message> _messages = const [];
-  final Set<String> _notifiedMessageIds = <String>{};
-  bool _receivedInitialMessageSnapshot = false;
   Map<String, User> _usersById = const {};
   bool _disposed = false;
 
@@ -232,30 +230,17 @@ class DittoMessengerSession extends ChangeNotifier implements MessengerSession {
         }
       }
       parsed.sort((a, b) => b.timestamp.compareTo(a.timestamp));
-      final isInitialSnapshot = !_receivedInitialMessageSnapshot;
-      _receivedInitialMessageSnapshot = true;
-      final alerts = isInitialSnapshot
-          ? const <Message>[]
-          : incomingMessagesRequiringNotification(
-              messages: parsed,
-              localUserId: _localUser.id,
-              previouslyObservedIds: {
-                for (final message in _rawObservedMessages)
-                  if (message.id != null) message.id!,
-              },
-            )
-              .where(
-                (message) =>
-                    message.id != null &&
-                    !_notifiedMessageIds.contains(message.id),
-              )
-              .toList();
+      final alerts = incomingMessagesRequiringNotification(
+        messages: parsed,
+        localUserId: _localUser.id,
+        previouslyObservedIds: {
+          for (final message in _rawObservedMessages)
+            if (message.id != null) message.id!,
+        },
+      );
       _rawObservedMessages = parsed;
 
       for (final message in alerts) {
-        final id = message.id;
-        if (id == null) continue;
-        _notifiedMessageIds.add(id);
         unawaited(
           _notifications.showIncomingSketch(message).catchError((Object e) {
             debugPrint('Could not show sketch notification: $e');
