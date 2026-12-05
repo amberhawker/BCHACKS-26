@@ -17,12 +17,13 @@ if (localPropertiesFile.exists()) {
 
 android {
     namespace "com.example.flutter_quickstart"
-    compileSdkVersion Math.max(36, flutter.compileSdkVersion)
+    compileSdkVersion Math.max(37, flutter.compileSdkVersion)
     ndkVersion flutter.ndkVersion
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+        coreLibraryDesugaringEnabled = true
     }
 
     sourceSets {
@@ -63,6 +64,7 @@ flutter {
 }
 
 dependencies {
+    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.4'
     testImplementation 'junit:junit:4.13.2'
     // Note: androidx.test versions are constrained by Flutter's integration_test package
     // Cannot upgrade beyond these versions due to strict version requirements
